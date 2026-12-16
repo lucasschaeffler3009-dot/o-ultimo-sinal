@@ -1,0 +1,17 @@
+
+const express=require("express"),http=require("http"),{Server}=require("socket.io"),path=require("path");
+const app=express(),server=http.createServer(app),io=new Server(server);
+app.use(express.static(path.join(__dirname,"public")));
+const rooms=new Map(),spawns=[[-2,24],[2,24]];
+function makeRoom(code){return {code,players:{},started:false,ended:false,fuses:[[-8,-13],[7,-2],[-6,12]].map(([x,z])=>({x,z,taken:false})),exitOpen:false,monster:{x:0,z:-24,active:false}}}
+function state(r){return {players:Object.fromEntries(Object.entries(r.players).map(([id,p])=>[id,{x:p.x,z:p.z,hp:p.hp,alive:p.alive,name:p.name}])),fuses:r.fuses,exitOpen:r.exitOpen,monster:r.monster,started:r.started,ended:r.ended}}
+function send(r){io.to(r.code).emit("state",state(r))}
+io.on("connection",s=>{
+ s.on("joinRoom",d=>{let code=String(d.code||"").toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,6);if(!code)code=Math.random().toString(36).slice(2,6).toUpperCase();let r=rooms.get(code)||makeRoom(code);rooms.set(code,r);if(Object.keys(r.players).length>=2&&!r.players[s.id])return s.emit("notice","Sala cheia.");let n=Object.keys(r.players).length;s.join(code);s.data.room=code;r.players[s.id]={x:spawns[n][0],z:spawns[n][1],hp:100,alive:true,name:String(d.name||"Sobrevivente").slice(0,18),hit:0,shot:0};s.emit("joined",{code,playerId:s.id});io.to(code).emit("notice",r.started?"Parceiro conectado.":"Compartilhe o código "+code+" com seu parceiro.");if(Object.keys(r.players).length===2){r.started=true;r.monster.active=true;io.to(code).emit("notice","A porta bateu. Encontrem os 3 fusíveis e escapem!")}send(r)});
+ s.on("move",d=>{let r=rooms.get(s.data.room),p=r&&r.players[s.id];if(!p||!p.alive||r.ended)return;p.x=Math.max(-13,Math.min(13,+d.x||0));p.z=Math.max(-30,Math.min(30,+d.z||0));for(let f of r.fuses)if(!f.taken&&Math.hypot(p.x-f.x,p.z-f.z)<1.8){f.taken=true;io.to(r.code).emit("notice",p.name+" encontrou um fusível!")}r.exitOpen=r.fuses.every(f=>f.taken);send(r)});
+ s.on("shoot",()=>{let r=rooms.get(s.data.room),p=r&&r.players[s.id];if(!p||Date.now()-p.shot<700)return;p.shot=Date.now();if(r.monster.active&&Math.hypot(p.x-r.monster.x,p.z-r.monster.z)<9){r.monster.stun=Date.now()+1800;io.to(r.code).emit("notice","A criatura foi atordoada pelo clarão!")}}); 
+ s.on("escape",()=>{let r=rooms.get(s.data.room);if(r&&r.exitOpen){r.ended=true;io.to(r.code).emit("notice","VOCÊS ESCAPARAM!");send(r)}});
+ s.on("disconnect",()=>{let r=rooms.get(s.data.room);if(!r)return;delete r.players[s.id];io.to(r.code).emit("notice","Um sobrevivente perdeu a conexão.");send(r);if(!Object.keys(r.players).length)rooms.delete(r.code)});
+});
+setInterval(()=>{for(let r of rooms.values()){if(!r.started||r.ended)continue;let alive=Object.values(r.players).filter(p=>p.alive);if(!alive.length)continue;let m=r.monster,t=alive.reduce((a,b)=>Math.hypot(a.x-m.x,a.z-m.z)<Math.hypot(b.x-m.x,b.z-m.z)?a:b);if(Date.now()<(m.stun||0))continue;let dx=t.x-m.x,dz=t.z-m.z,d=Math.hypot(dx,dz)||1;m.x+=dx/d*.075;m.z+=dz/d*.075;for(let p of alive)if(Math.hypot(p.x-m.x,p.z-m.z)<1.35&&Date.now()-(p.hit||0)>1300){p.hit=Date.now();p.hp=Math.max(0,p.hp-12);if(!p.hp)p.alive=false;io.to(r.code).emit("notice",p.alive?p.name+" foi ferido!":p.name+" caiu!")}if(Object.values(r.players).every(p=>!p.alive)){r.ended=true;io.to(r.code).emit("notice","A criatura encontrou vocês. Fim de jogo.")}send(r)}},120);
+server.listen(process.env.PORT||3000,"0.0.0.0",()=>console.log("O Último Sinal online"));
